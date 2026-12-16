@@ -43,14 +43,14 @@ def api(caminho, **params):
         "Content-Type": "application/json",
         "User-Agent": "painel-site/1.0",
     })
-    for tentativa in range(4):
+    ultimo = ""
+    for tentativa in range(5):
+        if tentativa:
+            time.sleep(3 * tentativa)  # 3, 6, 9, 12 s entre as tentativas
         try:
-            with urllib.request.urlopen(pedido, timeout=30) as resposta:
+            with urllib.request.urlopen(pedido, timeout=45) as resposta:
                 return json.load(resposta)
         except urllib.error.HTTPError as erro:
-            if erro.code == 429 and tentativa < 3:
-                time.sleep(2 + tentativa * 2)
-                continue
             # o log do Actions é público: só o código e a mensagem de erro da API
             # (a mensagem não traz estatísticas nem a chave)
             try:
@@ -58,9 +58,18 @@ def api(caminho, **params):
                 mensagem = corpo.get("error") or corpo.get("errors") or ""
             except Exception:
                 mensagem = ""
-            raise ErroAPI(f"Erro {erro.code} ao ler {caminho}: {str(mensagem)[:200]}") from None
+            ultimo = f"Erro {erro.code} ao ler {caminho}: {str(mensagem)[:200]}"
+            if erro.code == 429 or erro.code >= 500:
+                print(f"Tentativa {tentativa + 1}: {ultimo}")
+                continue  # temporário: tenta de novo
+            raise ErroAPI(ultimo) from None
+        except (urllib.error.URLError, TimeoutError, ConnectionError, json.JSONDecodeError) as erro:
+            ultimo = f"Falha de conexão ao ler {caminho}: {type(erro).__name__}"
+            print(f"Tentativa {tentativa + 1}: {ultimo}")
+            continue
         finally:
             time.sleep(0.4)  # respeita o limite de requisições da API
+    raise ErroAPI(f"{ultimo} (depois de 5 tentativas)")
 
 
 class ErroAPI(Exception):
@@ -204,5 +213,19 @@ def main():
     print("Resumo criptografado salvo.")
 
 
+def anotar_erro(mensagem):
+    # "::error::" vira uma anotação no resumo da execução, visível sem login
+    print(f"::error title=Estatísticas::{mensagem}")
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit as saida:
+        if isinstance(saida.code, str):
+            anotar_erro(saida.code.strip().splitlines()[0])
+            sys.exit(1)
+        raise
+    except Exception as erro:
+        anotar_erro(f"{type(erro).__name__}: {str(erro)[:200]}")
+        sys.exit(1)
